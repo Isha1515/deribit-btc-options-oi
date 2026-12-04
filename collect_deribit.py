@@ -3,7 +3,8 @@ Deribit BTC options daily logger (free public API, no key needed).
 
 Each run saves:
   data/chain/YYYY-MM-DD.csv.gz   full BTC option chain (one row per contract)
-  data/daily_summary.csv         one row per day of aggregated features
+  data/daily_summary.csv         one row per day: BTC price, call/put OI, ratios, skew
+  data/expiry_summary.csv        one row per expiry per day: call/put OI, P/C, max pain
 
 Run once a day shortly after the 08:00 UTC Deribit expiry. Safe to re-run:
 the same UTC date overwrites its own files instead of duplicating.
@@ -25,6 +26,7 @@ CURRENCY = "BTC"
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 CHAIN_DIR = os.path.join(DATA_DIR, "chain")
 SUMMARY_PATH = os.path.join(DATA_DIR, "daily_summary.csv")
+EXPIRY_PATH = os.path.join(DATA_DIR, "expiry_summary.csv")
 MONTHS = {m: i for i, m in enumerate(
     ["JAN", "FEB", "MAR", "APR", "MAY", "JUN",
      "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"], start=1)}
@@ -68,6 +70,43 @@ def bs_delta(fwd, strike, t_years, iv, kind):
     return norm_cdf(d1) if kind == "call" else norm_cdf(d1) - 1
 
 
+def usd(btc_amount, btc_price):
+    if btc_amount is None or btc_price is None:
+        return None
+    return round(btc_amount * btc_price, 2)
+
+
+def upsert(path, new_rows, date_str):
+    """Append rows, replacing any rows already saved for the same date."""
+    existing = []
+    if os.path.exists(path):
+        with open(path, newline="") as f:
+            existing = [r for r in csv.DictReader(f) if r["date"] != date_str]
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(new_rows[0].keys()))
+        w.writeheader()
+        w.writerows(existing)
+        w.writerows(new_rows)
+
+
+def max_pain(exp_rows):
+    """Strike where total intrinsic value paid to option holders is smallest."""
+    strikes = sorted({r["strike"] for r in exp_rows})
+    if not strikes:
+        return None
+
+    def payout(s):
+        total = 0.0
+        for r in exp_rows:
+            o = r["open_interest_btc"] or 0.0
+            if r["type"] == "call":
+                total += max(0.0, s - r["strike"]) * o
+            else:
+                total += max(0.0, r["strike"] - s) * o
+        return total
+    return min(strikes, key=payout)
+
+
 def main():
     now = datetime.now(timezone.utc)
     date_str = now.strftime("%Y-%m-%d")
@@ -108,9 +147,18 @@ def main():
             "open_interest_btc": b.get("open_interest"),
             "volume_24h_btc": b.get("volume"),
             "volume_24h_usd": b.get("volume_usd"),
+            "open_interest_usd": usd(b.get("open_interest"), index_price),
             "mark_price_btc": b.get("mark_price"),
+            "mark_price_usd": usd(b.get("mark_price"), fwd),
             "bid_btc": b.get("bid_price"),
+            "bid_usd": usd(b.get("bid_price"), fwd),
             "ask_btc": b.get("ask_price"),
+            "ask_usd": usd(b.get("ask_price"), fwd),
+            "mid_btc": b.get("mid_price"),
+            "last_btc": b.get("last"),
+            "high_24h_btc": b.get("high"),
+            "low_24h_btc": b.get("low"),
+            "price_change_24h_pct": b.get("price_change"),
             "mark_iv": iv,
             "delta_bs": round(delta, 4) if delta is not None else None,
             "underlying_fwd": fwd,
@@ -163,9 +211,17 @@ def main():
         "date": date_str,
         "snapshot_utc": now.isoformat(timespec="seconds"),
         "index_price": index_price,
+        "perp_mark_price": perp.get("mark_price"),
+        "perp_last_price": perp.get("last"),
+        "perp_high_24h": perp.get("high"),
+        "perp_low_24h": perp.get("low"),
+        "perp_change_24h_pct": perp.get("price_change"),
+        "perp_volume_24h_usd": perp.get("volume_usd"),
         "n_contracts": len(rows),
         "call_oi_btc": round(call_oi, 2),
         "put_oi_btc": round(put_oi, 2),
+        "call_oi_usd": usd(call_oi, index_price),
+        "put_oi_usd": usd(put_oi, index_price),
         "pc_oi_ratio": round(put_oi / call_oi, 4) if call_oi else None,
         "call_oi_btc_ex7d": round(call_oi_x7, 2),
         "put_oi_btc_ex7d": round(put_oi_x7, 2),
@@ -182,6 +238,26 @@ def main():
         "perp_funding_8h": perp.get("funding_8h"),
         "perp_current_funding": perp.get("current_funding"),
     }
+
+    # ---------- per-expiry call/put OI ----------
+    exp_out = []
+    for exp in sorted({r["expiry"] for r in rows}):
+        er = [r for r in rows if r["expiry"] == exp]
+        c_oi = sum(oi(r) for r in er if r["type"] == "call")
+        p_oi = sum(oi(r) for r in er if r["type"] == "put")
+        exp_out.append({
+            "date": date_str,
+            "expiry": exp,
+            "dte": round(min(r["dte"] for r in er), 2),
+            "call_oi_btc": round(c_oi, 2),
+            "put_oi_btc": round(p_oi, 2),
+            "pc_oi_ratio": round(p_oi / c_oi, 4) if c_oi else None,
+            "call_vol_24h_btc": round(sum(vol(r) for r in er if r["type"] == "call"), 2),
+            "put_vol_24h_btc": round(sum(vol(r) for r in er if r["type"] == "put"), 2),
+            "max_pain": max_pain(er),
+            "index_price": index_price,
+        })
+    upsert(EXPIRY_PATH, exp_out, date_str)
 
     existing = []
     if os.path.exists(SUMMARY_PATH):

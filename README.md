@@ -8,8 +8,9 @@ A GitHub Action runs it every day at **08:07 UTC (12:07 Dubai)**, just after Der
 
 | File | Contents |
 |---|---|
-| `data/chain/YYYY-MM-DD.csv.gz` | Full BTC option chain for the day: OI (BTC), 24h volume, mark/bid/ask, mark IV, Black-76 delta, forward, index |
-| `data/daily_summary.csv` | One row per day: call/put OI, P/C OI ratio (all expiries and ex-7-day), put OI more than 10% below spot, P/C volume ratio, 25-delta risk reversal (~30D), ATM IV (~30D), DVOL, BTC-PERPETUAL OI and funding |
+| `data/chain/YYYY-MM-DD.csv.gz` | Every call and put contract: strike, expiry, OI (BTC and USD), 24h volume, mark/bid/ask (BTC and USD), mid, last, 24h high/low, mark IV, Black-76 delta, forward, index price |
+| `data/daily_summary.csv` | One row per day. **Price:** BTC index plus BTC-PERPETUAL mark, last, 24h high/low/change/volume. **OI:** call and put OI in BTC and USD, P/C OI ratio (all expiries and ex-7-day), put OI more than 10% below spot. **Volume:** P/C volume ratio. **Volatility:** 25-delta risk reversal (~30D), ATM IV (~30D), DVOL. **Perps:** OI and funding |
+| `data/expiry_summary.csv` | One row per expiry per day: call OI, put OI, P/C ratio, call and put volume, max pain |
 
 Notes:
 - OI is in **BTC (contracts)**, not USD, so it doesn't rise just because price rises.
